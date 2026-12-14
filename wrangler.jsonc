@@ -10,6 +10,7 @@
     "run_worker_first": [
       "/api/*",
       "/mcp",
+      "/mcp/mail",
       "/oauth/*",
       "/.well-known/oauth-*",
       "/skeleton",

@@ -112,6 +112,14 @@ export default {
       if (!path.startsWith('/api/')) return env.ASSETS ? env.ASSETS.fetch(request) : json({ error: { code: 'not_found', message: 'Not found.' } }, 404);
       if(path==='/api/personal-tasks/bridge')return personalTaskBridge(request,env);
       sameOrigin(request, env);
+      if(path.startsWith('/api/mail-connector/')){
+        const current=await session(request,env,request.method!=='GET');
+        if(path==='/api/mail-connector/authorization'&&request.method==='GET')return json(await reportAuthorization(env,current,new URL(request.url).searchParams.get('request'),true));
+        if(path==='/api/mail-connector/authorize'&&request.method==='POST')return json(await authorizeReport(env,current,await readJson(request),true));
+        if(path==='/api/mail-connector/connections'&&request.method==='GET')return json(await reportConnections(env,current,true));
+        if(path==='/api/mail-connector/connections'&&request.method==='DELETE')return json(await revokeReportConnections(env,current,true));
+        throw new ApiError(404,'not_found','Unknown connection route.');
+      }
       if(path.startsWith('/api/report/')){
         const current=await session(request,env,request.method!=='GET');
         if(path==='/api/report/authorization'&&request.method==='GET')return json(await reportAuthorization(env,current,new URL(request.url).searchParams.get('request')));

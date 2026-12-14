@@ -27,11 +27,15 @@ async function fixture(run){
   return response;
  }
  async function register(callback=CALLBACK){const r=await req('/oauth/register',{method:'POST',body:{redirect_uris:[callback],token_endpoint_auth_method:'none'}});assert.equal(r.status,201);return (await r.json()).client_id;}
- async function authorize({owner=owners[0],client,verifier=randomToken()+randomToken(),approve=true}={}){
-  client||=await register();const challenge=await digest(verifier),q=new URLSearchParams({client_id:client,redirect_uri:CALLBACK,response_type:'code',state:'synthetic-state',code_challenge:challenge,code_challenge_method:'S256',resource:APP+'/mcp',scope:'cool:read offline_access'});
+ async function authorize({owner=owners[0],client,verifier=randomToken()+randomToken(),approve=true,mail=false}={}){
+  client||=await register();const challenge=await digest(verifier),q=new URLSearchParams({client_id:client,redirect_uri:CALLBACK,response_type:'code',state:'synthetic-state',code_challenge:challenge,code_challenge_method:'S256',resource:APP+(mail?'/mcp/mail':'/mcp'),scope:mail?'mail:read offline_access':'cool:read offline_access'});
   const r=await req('/oauth/authorize?'+q);assert.equal(r.status,303);
   const id=new URL(r.headers.get('Location')).searchParams.get('request');
-  const approved=await req('/api/report/authorize',{method:'POST',owner,body:{request:id,approve}});assert.equal(approved.status,200,await approved.clone().text());
+  if(mail){
+   assert.equal(new URL(r.headers.get('Location')).pathname,'/mail-connect.html');
+   assert.equal((await req('/api/report/authorize',{method:'POST',owner,body:{request:id,approve}})).status,400);
+  }
+  const approved=await req(mail?'/api/mail-connector/authorize':'/api/report/authorize',{method:'POST',owner,body:{request:id,approve}});assert.equal(approved.status,200,await approved.clone().text());
   const redirect=new URL((await approved.json()).redirect);assert.equal(redirect.searchParams.get('state'),'synthetic-state');
   return {id,code:redirect.searchParams.get('code'),client,verifier,redirect};
  }
@@ -138,3 +142,36 @@ test('PDF extraction reads real text layers and marks image-only or unsupported 
 });
 
 test('course material Drive folders remain discoverable without tracking queries',()=>{assert.deepEqual(safeLinks([{title:'Course Materials',url:'https://drive.google.com/drive/folders/coursefolder123?usp=sharing'}]),[{title:'Course Materials',url:'https://drive.google.com/drive/folders/coursefolder123'}]);});
+
+test('mail has independent consent, tokens, tools, refresh and revocation',()=>fixture(async({req,authorize,exchange,rpc,owners})=>{
+ const resource=APP+'/mcp/mail';
+ const meta=await (await req('/.well-known/oauth-protected-resource/mcp/mail')).json();
+ assert.equal(meta.resource,resource);
+ assert.deepEqual(meta.scopes_supported,['mail:read','offline_access']);
+ const mail=(token,params)=>req('/mcp/mail',{method:'POST',headers:{Authorization:'Bearer '+token},body:{jsonrpc:'2.0',id:1,method:params?'tools/call':'tools/list',params}});
+ const cool=await (await exchange(await authorize())).json();
+ assert.equal((await mail(cool.access_token)).status,401);
+ const auth=await authorize({mail:true});
+ assert.equal((await exchange(auth)).status,400);
+ const tokens=await (await exchange(auth,{resource})).json();
+ assert.equal(tokens.scope,'mail:read offline_access');
+ assert.equal((await rpc(tokens.access_token,'list_courses')).status,401);
+ const listed=await (await mail(tokens.access_token)).json();
+ assert.deepEqual(listed.result.tools.map(t=>t.name),['unread_count','search_mail','open_mail']);
+ assert.equal(listed.result.tools[2].annotations.readOnlyHint,false);
+ for(const name of ['send_mail','delete_mail','list_courses','save_daily_report'])
+  assert.equal((await (await mail(tokens.access_token,{name})).json()).error.code,-32602);
+ for(const args of [{folder:'sent'},{page:0},{query:42}]){
+  const result=await (await mail(tokens.access_token,{name:'search_mail',arguments:args})).json();
+  assert.equal(result.result.structuredContent,undefined);
+  assert.equal(result.result.isError,true);
+ }
+ const refresh=target=>req('/oauth/token',{method:'POST',form:{client_id:auth.client,grant_type:'refresh_token',refresh_token:tokens.refresh_token,resource:target}});
+ assert.equal((await refresh(APP+'/mcp')).status,400);
+ const renewed=await (await refresh(resource)).json();
+ await req('/api/mail-connector/connections',{method:'DELETE',owner:owners[1]});
+ assert.equal((await mail(renewed.access_token)).status,200);
+ await req('/api/mail-connector/connections',{method:'DELETE',owner:owners[0]});
+ assert.equal((await mail(renewed.access_token)).status,401);
+ assert.equal((await rpc(cool.access_token,'get_daily_report')).status,200);
+}));
